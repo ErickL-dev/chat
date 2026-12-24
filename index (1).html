@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chat con mamá</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef3f8;--card:#fff;--ink:#14243a;--me:#2455d6;--meink:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1826;--card:#1c2a40;--ink:#e8eef8;--me:#5b86f0;--meink:#08101f}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;background:var(--bg);color:var(--ink);font:18px/1.4 system-ui,sans-serif;display:flex;flex-direction:column;max-width:600px;margin-inline:auto}
+header{padding:12px 16px;font-weight:700}
+#estado{font-weight:400;font-size:14px;display:block}
+input,button{font:inherit;padding:14px;border-radius:10px;border:1px solid #8895aa;background:var(--card);color:var(--ink)}
+button{background:var(--me);color:var(--meink);border:0;font-weight:700}
+#msgs{flex:1;overflow-y:auto;padding:0 16px;display:flex;flex-direction:column;gap:8px}
+.m{background:var(--card);padding:10px 14px;border-radius:14px;max-width:85%;align-self:flex-start;overflow-wrap:anywhere}
+.yo{align-self:flex-end;background:var(--me);color:var(--meink)}
+.m small{display:block;font-size:12px;opacity:.75}
+#envio{display:flex;gap:8px;padding:12px}
+#texto{flex:1;min-width:0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>Chat privado<span id="estado">Conectando…</span></header>
+<div id="msgs"></div>
+<form id="envio">
+  <input id="texto" placeholder="Escribe un mensaje" autocomplete="off" maxlength="500">
+  <button>Enviar</button>
+</form>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+const yo = Math.random().toString(36).slice(2);
+let key, sala, cli;
+
+// La clave va en el enlace (después del #): quien tenga el enlace completo entra
+if (location.hash.length < 20) location.hash = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2,'0')).join('');
+window.onhashchange = () => location.reload();
+
+(async () => {
+  const bits = new Uint8Array(await crypto.subtle.digest('SHA-384', enc.encode(location.hash)));
+  key = await crypto.subtle.importKey('raw', bits.slice(0,32), 'AES-GCM', false, ['encrypt','decrypt']);
+  sala = 'chatpriv/' + [...bits.slice(32)].map(b => b.toString(16).padStart(2,'0')).join('');
+  cli = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+  cli.on('connect', () => { cli.subscribe(sala); $('estado').textContent = 'Conectado. Ambos deben tener este mismo enlace abierto.'; });
+  cli.on('offline', () => $('estado').textContent = 'Sin conexión, reintentando…');
+  cli.on('message', async (_, data) => {
+    try {
+      const plano = await crypto.subtle.decrypt({name:'AES-GCM', iv:data.slice(0,12)}, key, data.slice(12));
+      const m = JSON.parse(dec.decode(plano));
+      const div = document.createElement('div');
+      div.className = 'm' + (m.id === yo ? ' yo' : '');
+      const quien = document.createElement('small');
+      quien.textContent = m.id === yo ? 'Tú' : 'Ella / él';
+      div.append(quien, m.texto);
+      $('msgs').append(div);
+      div.scrollIntoView();
+    } catch {}
+  });
+})();
+
+$('envio').onsubmit = async e => {
+  e.preventDefault();
+  const texto = $('texto').value.trim();
+  if (!texto || !cli?.connected) return;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cif = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, key,
+    enc.encode(JSON.stringify({id:yo, texto}))));
+  const paquete = new Uint8Array(12 + cif.length);
+  paquete.set(iv); paquete.set(cif, 12);
+  cli.publish(sala, paquete);
+  $('texto').value = '';
+};
+</script>
+</body>
+</html>
